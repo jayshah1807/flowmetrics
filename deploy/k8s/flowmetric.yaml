@@ -1,0 +1,148 @@
+# Kubernetes deployment for high traffic (10k+ concurrent users).
+#   kubectl apply -f deploy/k8s/flowmetric.yaml
+# Assumes managed Postgres (+ PgBouncer) and managed Redis. Put real secrets in a secret manager
+# (External Secrets / Sealed Secrets), never in git.
+apiVersion: v1
+kind: Namespace
+metadata: { name: flowmetric }
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: { name: flowmetric-config, namespace: flowmetric }
+data:
+  NODE_ENV: production
+  APP_URL: https://app.example.com
+  API_URL: https://app.example.com
+  SYNC_INTERVAL_MIN: "15"
+  SEED_DEMO: "false"
+  TRUST_PROXY: "1"
+  # Per pod. 30 pods x 10 = 300 server connections: route through PgBouncer in transaction mode.
+  DATABASE_POOL_MAX: "10"
+---
+apiVersion: v1
+kind: Secret
+metadata: { name: flowmetric-secrets, namespace: flowmetric }
+type: Opaque
+stringData:
+  DATABASE_URL: postgres://USER:PASSWORD@pgbouncer:6432/flowmetric
+  REDIS_URL: rediss://default:PASSWORD@redis:6379
+  JWT_SECRET: REPLACE_ME_openssl_rand_base64_48
+  ENCRYPTION_KEY: REPLACE_ME_openssl_rand_base64_32
+  ATLASSIAN_CLIENT_ID: ""
+  ATLASSIAN_CLIENT_SECRET: ""
+  METRICS_TOKEN: REPLACE_ME
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: flowmetric-api, namespace: flowmetric, labels: { app: flowmetric, role: api } }
+spec:
+  replicas: 3
+  revisionHistoryLimit: 5
+  strategy: { type: RollingUpdate, rollingUpdate: { maxSurge: 25%, maxUnavailable: 0 } }
+  selector: { matchLabels: { app: flowmetric, role: api } }
+  template:
+    metadata:
+      labels: { app: flowmetric, role: api }
+      annotations: { prometheus.io/scrape: "true", prometheus.io/port: "4000", prometheus.io/path: /metrics }
+    spec:
+      securityContext: { runAsNonRoot: true, runAsUser: 1000, fsGroup: 1000, seccompProfile: { type: RuntimeDefault } }
+      terminationGracePeriodSeconds: 40 # server drains in-flight requests on SIGTERM
+      topologySpreadConstraints:
+        - { maxSkew: 1, topologyKey: topology.kubernetes.io/zone, whenUnsatisfiable: ScheduleAnyway, labelSelector: { matchLabels: { app: flowmetric, role: api } } }
+      containers:
+        - name: api
+          image: ghcr.io/YOUR_GITHUB_USER/flowmetric:latest
+          ports: [{ containerPort: 4000, name: http }]
+          env: [{ name: ROLE, value: api }]
+          envFrom: [{ configMapRef: { name: flowmetric-config } }, { secretRef: { name: flowmetric-secrets } }]
+          resources:
+            requests: { cpu: 250m, memory: 256Mi }
+            limits: { cpu: "1", memory: 512Mi }
+          readinessProbe: { httpGet: { path: /readyz, port: http }, periodSeconds: 5, failureThreshold: 3 }
+          livenessProbe: { httpGet: { path: /healthz, port: http }, initialDelaySeconds: 20, periodSeconds: 10 }
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+          volumeMounts: [{ name: tmp, mountPath: /tmp }]
+      volumes: [{ name: tmp, emptyDir: {} }]
+---
+# Exactly one worker runs Jira syncs, webhook refresh and alert checks (it also takes a Postgres advisory lock,
+# so an accidental second worker stays idle instead of double-syncing).
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: flowmetric-worker, namespace: flowmetric, labels: { app: flowmetric, role: worker } }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector: { matchLabels: { app: flowmetric, role: worker } }
+  template:
+    metadata: { labels: { app: flowmetric, role: worker } }
+    spec:
+      securityContext: { runAsNonRoot: true, runAsUser: 1000, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: worker
+          image: ghcr.io/YOUR_GITHUB_USER/flowmetric:latest
+          env: [{ name: ROLE, value: worker }]
+          envFrom: [{ configMapRef: { name: flowmetric-config } }, { secretRef: { name: flowmetric-secrets } }]
+          resources:
+            requests: { cpu: 250m, memory: 384Mi }
+            limits: { cpu: "1", memory: 768Mi }
+          livenessProbe: { httpGet: { path: /healthz, port: 4000 }, initialDelaySeconds: 20, periodSeconds: 15 }
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+          volumeMounts: [{ name: tmp, mountPath: /tmp }]
+      volumes: [{ name: tmp, emptyDir: {} }]
+---
+apiVersion: v1
+kind: Service
+metadata: { name: flowmetric-api, namespace: flowmetric }
+spec:
+  selector: { app: flowmetric, role: api }
+  ports: [{ port: 80, targetPort: http, name: http }]
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata: { name: flowmetric-api, namespace: flowmetric }
+spec:
+  scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: flowmetric-api }
+  minReplicas: 3
+  maxReplicas: 30
+  metrics:
+    - { type: Resource, resource: { name: cpu, target: { type: Utilization, averageUtilization: 65 } } }
+    - { type: Resource, resource: { name: memory, target: { type: Utilization, averageUtilization: 75 } } }
+  behavior:
+    scaleUp: { stabilizationWindowSeconds: 0, policies: [{ type: Percent, value: 100, periodSeconds: 30 }] }
+    scaleDown: { stabilizationWindowSeconds: 300, policies: [{ type: Percent, value: 20, periodSeconds: 60 }] }
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: { name: flowmetric-api, namespace: flowmetric }
+spec:
+  minAvailable: 2
+  selector: { matchLabels: { app: flowmetric, role: api } }
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: flowmetric
+  namespace: flowmetric
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt
+    nginx.ingress.kubernetes.io/proxy-buffering: "off" # live updates (SSE)
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-body-size: 2m
+spec:
+  ingressClassName: nginx
+  tls: [{ hosts: [app.example.com], secretName: flowmetric-tls }]
+  rules:
+    - host: app.example.com
+      http:
+        paths: [{ path: /, pathType: Prefix, backend: { service: { name: flowmetric-api, port: { name: http } } } }]
+---
+# Only the ingress controller may reach the API pods; the worker accepts nothing inbound.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: flowmetric-default, namespace: flowmetric }
+spec:
+  podSelector: { matchLabels: { app: flowmetric } }
+  policyTypes: [Ingress]
+  ingress:
+    - from: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: ingress-nginx } } }]
+      ports: [{ port: 4000 }]

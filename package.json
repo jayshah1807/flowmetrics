@@ -1,0 +1,19 @@
+{
+  "name": "flowmetric",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Flowmetric: enterprise delivery analytics for Jira",
+  "workspaces": ["packages/*", "apps/*"],
+  "engines": { "node": ">=20.11" },
+  "scripts": {
+    "dev": "concurrently -n api,web -c blue,green \"npm run dev -w @flowmetric/api\" \"npm run dev -w @flowmetric/web\"",
+    "build": "npm run build -w @flowmetric/web && npm run build -w @flowmetric/api",
+    "start": "npm run start -w @flowmetric/api",
+    "test": "npm test -w @flowmetric/core && npm test -w @flowmetric/api && npm test -w @flowmetric/web",
+    "typecheck": "tsc -p packages/core && tsc -p apps/api && tsc -p apps/web"
+  },
+  "devDependencies": {
+    "concurrently": "^9.2.1",
+    "typescript": "^5.9.3"
+  }
+}

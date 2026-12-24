@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 330 64" role="img" aria-label="Flowmetric">
+  <defs>
+    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#6366F1"/><stop offset="1" stop-color="#06B6D4"/></linearGradient>
+    <linearGradient id="t" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#6366F1"/><stop offset="1" stop-color="#06B6D4"/></linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="16" fill="url(#g)"/>
+  <rect x="13" y="38" width="7" height="13" rx="2.5" fill="#fff" opacity=".45"/>
+  <rect x="24" y="32" width="7" height="19" rx="2.5" fill="#fff" opacity=".6"/>
+  <rect x="35" y="26" width="7" height="25" rx="2.5" fill="#fff" opacity=".75"/>
+  <path d="M12 33 C 21 33, 23 19, 32 19 S 43 27, 51 13" stroke="#fff" stroke-width="4.5" fill="none" stroke-linecap="round"/>
+  <circle cx="51" cy="13" r="4.5" fill="#fff"/>
+  <text x="80" y="45" font-family="Inter, Segoe UI, Helvetica, Arial, sans-serif" font-size="40" font-weight="650" letter-spacing="-1" fill="#0f172a">Flow<tspan fill="url(#t)">metric</tspan></text>
+</svg>

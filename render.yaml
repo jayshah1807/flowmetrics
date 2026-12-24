@@ -1,0 +1,24 @@
+# Render Blueprint: one free web service (API + React app + scheduler in one process).
+# Render dashboard → New → Blueprint → pick this repo. Then fill in DATABASE_URL (Neon) and REDIS_URL (Upstash).
+# Free instances sleep after 15 min idle; the first request after that takes ~1 minute.
+services:
+  - type: web
+    name: flowmetric
+    runtime: node
+    plan: free
+    # --include=dev: NODE_ENV=production would otherwise skip Vite/TypeScript and the build would fail
+    buildCommand: npm ci --include=dev && npm run build
+    startCommand: npm start
+    healthCheckPath: /healthz
+    envVars:
+      - { key: NODE_ENV, value: production }
+      - { key: NODE_VERSION, value: "22" }
+      - { key: ROLE, value: all }
+      - { key: JWT_SECRET, generateValue: true }
+      - { key: ENCRYPTION_KEY, generateValue: true } # base64 256-bit, as required
+      # Optional. Leave empty for a demo (embedded database, resets when the free instance restarts).
+      # For data that survives restarts, paste a Neon URL: postgres://...neon.tech/neondb?sslmode=require
+      - { key: DATABASE_URL, sync: false }
+      # APP_URL / API_URL are taken from Render's RENDER_EXTERNAL_URL automatically.
+      - { key: SEED_DEMO, value: "true" }
+      - { key: DATABASE_POOL_MAX, value: "5" }

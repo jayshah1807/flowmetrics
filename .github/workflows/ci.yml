@@ -1,0 +1,58 @@
+name: CI
+on:
+  push: { branches: [main] }
+  pull_request:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env: { POSTGRES_USER: fm, POSTGRES_PASSWORD: fm, POSTGRES_DB: fm }
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U fm" --health-interval 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - name: Boot against real Postgres and smoke-test
+        env:
+          NODE_ENV: production
+          DATABASE_URL: postgres://fm:fm@localhost:5432/fm
+          JWT_SECRET: ci-only-secret-that-is-long-enough-for-hs256-xx
+          ENCRYPTION_KEY: Y2ktb25seS1lbmNyeXB0aW9uLWtleS0zMmJ5dGVzISE=
+          APP_URL: http://localhost:4000
+          API_URL: http://localhost:4000
+        run: |
+          node apps/api/dist/server.js &
+          for i in $(seq 1 30); do curl -sf localhost:4000/readyz && break; sleep 2; done
+          sleep 5
+          curl -sf -X POST localhost:4000/api/v1/auth/login -H 'Content-Type: application/json' \
+            -d '{"email":"owner@flowmetric.dev","password":"Demo@12345"}' | grep -q accessToken
+          curl -sf localhost:4000/ | grep -q '<div id="root">'
+      - run: npm audit --omit=dev --audit-level=high
+
+  image:
+    needs: test
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with: { registry: ghcr.io, username: '${{ github.actor }}', password: '${{ secrets.GITHUB_TOKEN }}' }
+      - uses: docker/build-push-action@v6
+        with:
+          push: true
+          tags: ghcr.io/${{ github.repository }}:latest,ghcr.io/${{ github.repository }}:${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
